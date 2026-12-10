@@ -555,8 +555,8 @@ create_ollama_model() {
   echo "Creating ${OLLAMA_TAG} from ${OLLAMA_FROM} (about 36 GiB)..."
   if ! ollama create "$OLLAMA_TAG" -f "$MODELFILE"; then
     echo "Ollama could not import ${OLLAMA_FROM}." >&2
-    echo "The quant is a split GGUF. Re-run with --llama-cpp to serve it with llama.cpp." >&2
-    exit 1
+    echo "The quant is a split GGUF. This Ollama build cannot pull sharded GGUF from the registry." >&2
+    return 1
   fi
 }
 
@@ -1194,7 +1194,14 @@ confirm_install
 if [[ "$RUNTIME" == "ollama" ]]; then
   require_command_or_install_ollama
   configure_ollama_host
-  create_ollama_model
+  if ! create_ollama_model; then
+    echo "Serving the quant with llama.cpp on port ${LLAMA_PORT} instead." >&2
+    RUNTIME="llama"
+    RUNTIME_NOTE="Ollama could not pull the split GGUF, so llama.cpp will serve it."
+  fi
+fi
+
+if [[ "$RUNTIME" == "ollama" ]]; then
   install_opencode
   write_opencode_config "http://127.0.0.1:11434/v1" "$OLLAMA_TEMPLATE" "ollama" "$OLLAMA_TAG"
   write_runtime_env "ollama" "$OLLAMA_MODEL_ID" "http://127.0.0.1:11434/v1"
