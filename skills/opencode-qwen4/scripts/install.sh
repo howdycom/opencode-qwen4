@@ -198,10 +198,58 @@ self_test() {
   expect_ver 1.0.0 0.40.21 0
   expect_ver 0.40.20 0.40.21 1
   expect_ver 0.39.0 0.40.21 1
+  expect_lan() {
+    local name="$1" port="$2" want="$3" got=1
+    if is_lan_listen_name "$name" "$port"; then
+      got=0
+    fi
+    if [[ "$got" != "$want" ]]; then
+      echo "FAIL lan name=${name} port=${port} got=${got} want=${want}" >&2
+      fail=1
+    fi
+  }
+  expect_lan '*:11434' 11434 0
+  expect_lan '0.0.0.0:11434' 11434 0
+  expect_lan '[::]:11434' 11434 0
+  expect_lan '*:8094' 8094 0
+  expect_lan '127.0.0.1:11434' 11434 1
+  expect_lan '[::1]:11434' 11434 1
+  expect_lan '*:114340' 11434 1
+  expect_lan '*:11434' 8094 1
+  rocm_sample=$'GPU[0]\t\t: VRAM Total Memory (B): 25769803776\nGPU[0]\t\t: VRAM Total Used Memory (B): 445583360'
+  rocm_got="$(printf '%s\n' "$rocm_sample" | rocm_vram_bytes)"
+  if [[ "$rocm_got" != "25769803776" ]]; then
+    echo "FAIL rocm bytes got=${rocm_got} want=25769803776" >&2
+    fail=1
+  fi
+  rocm_got="$(printf '%s\n' 'VRAM Total Memory: 24576 MiB' | rocm_vram_bytes)"
+  if [[ "$rocm_got" != "24576" ]]; then
+    echo "FAIL rocm mib-line got=${rocm_got} want=24576" >&2
+    fail=1
+  fi
   if [[ "$fail" -ne 0 ]]; then
     exit 1
   fi
   echo "self-test ok"
+}
+
+is_lan_listen_name() {
+  local name="$1" port="$2"
+  [[ "$name" == "*:${port}" || "$name" == "0.0.0.0:${port}" || "$name" == "[::]:${port}" ]]
+}
+
+# rocm-smi prints "GPU[0] : VRAM Total Memory (B): <bytes>". The byte count
+# is the last colon-separated field. "VRAM Total Used Memory" is a different row.
+rocm_vram_bytes() {
+  awk -F: '
+    /VRAM Total Used Memory/ { next }
+    /VRAM Total Memory/ {
+      gsub(/[^0-9]/, "", $NF)
+      n = $NF + 0
+      if (n > m) m = n
+    }
+    END { print m + 0 }
+  '
 }
 
 HW_KIND="unknown"
@@ -273,7 +321,7 @@ detect_hardware() {
   fi
   if [[ -z "${vram_mib:-}" || "${vram_mib:-0}" -eq 0 ]]; then
     if command -v rocm-smi >/dev/null 2>&1; then
-      rocm_bytes="$(rocm-smi --showmeminfo vram 2>/dev/null | awk -F: '/VRAM Total Memory/ { gsub(/[^0-9]/, "", $2); print $2 }' | max_mib_from_lines || true)"
+      rocm_bytes="$(rocm-smi --showmeminfo vram 2>/dev/null | rocm_vram_bytes || true)"
       if [[ -n "$rocm_bytes" && "$rocm_bytes" -gt 0 ]]; then
         vram_mib="$(( rocm_bytes / 1024 / 1024 ))"
       fi
@@ -534,18 +582,19 @@ for pid in $(pgrep -f '/ollama serve' 2>/dev/null || true); do
   esac
 done
 
-needs_restart=0
-if [[ -z "$serve_pid" ]]; then
-  needs_restart=1
-else
-  envdump=$(ps -Eww -p "$serve_pid" -o command= 2>/dev/null || true)
-  case "$envdump" in
-    *"OLLAMA_HOST=${HOST_VALUE}"*) ;;
-    *) needs_restart=1 ;;
+# 0.0.0.0 and 0.0.0.0:11434 are the same bind. A server already listening on
+# every interface is left running. Restarting it to rewrite the host string
+# drops the bind and makes the install fail after the quant is in place.
+lan_bound=0
+names=$(lsof -nP -iTCP:11434 -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $9 }' || true)
+for name in $names; do
+  case "$name" in
+    "*:11434"|"0.0.0.0:11434"|"[::]:11434") lan_bound=1 ;;
   esac
-fi
+done
 
-if ! lsof -nP -iTCP:11434 -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $9 }' | grep -Eq '^\*|^(0\.0\.0\.0|\[::\]):11434$'; then
+needs_restart=0
+if [[ -z "$serve_pid" || "$lan_bound" -eq 0 ]]; then
   needs_restart=1
 fi
 
@@ -971,8 +1020,14 @@ print_lan_ips() {
 }
 
 listening_on() {
-  local port="$1"
-  lsof -nP -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $9 }' | grep -Eq '^\*|^(0\.0\.0\.0|\[::\]):'"${port}"'$'
+  local port="$1" name="" names=""
+  names="$(lsof -nP -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 { print $9 }' || true)"
+  for name in $names; do
+    if is_lan_listen_name "$name" "$port"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 print_host_summary() {
