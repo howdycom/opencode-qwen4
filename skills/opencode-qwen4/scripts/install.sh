@@ -227,6 +227,18 @@ self_test() {
     echo "FAIL rocm mib-line got=${rocm_got} want=24576" >&2
     fail=1
   fi
+  if ! model_alias_listed '{"data":[{"id":"qwen4-35b-ud-q4_k_xl"}]}'; then
+    echo "FAIL model alias was not recognized" >&2
+    fail=1
+  fi
+  if model_alias_listed '{"error":{"message":"Loading model","code":503}}'; then
+    echo "FAIL loading body counted as ready" >&2
+    fail=1
+  fi
+  if model_alias_listed ''; then
+    echo "FAIL empty body counted as ready" >&2
+    fail=1
+  fi
   if [[ "$fail" -ne 0 ]]; then
     exit 1
   fi
@@ -790,6 +802,19 @@ EOF
   printf '%s\n' "$script"
 }
 
+# A listening socket is not enough. llama-server binds the port while the
+# quant is still downloading and answers 503 until /v1/models lists the alias.
+model_alias_listed() {
+  local body="$1"
+  [[ -n "$body" && "$body" == *"${LLAMA_ALIAS}"* ]]
+}
+
+llama_models_ready() {
+  local body=""
+  body="$(curl -fsS -m 5 "http://127.0.0.1:${LLAMA_PORT}/v1/models" 2>/dev/null || true)"
+  model_alias_listed "$body"
+}
+
 install_llama_service() {
   local script="$1"
   local uid log
@@ -847,14 +872,16 @@ EOF
     exit 1
   fi
   echo "llama.cpp is downloading and loading ${HF_SPEC} (about 36 GiB)."
-  echo "Progress: ${log}"
-  local lines=0 down=0
+  echo "Waiting until http://127.0.0.1:${LLAMA_PORT}/v1/models lists ${LLAMA_ALIAS}."
+  echo "The server log stays quiet during the download. Cache size is the progress signal."
+  echo "Log: ${log}"
+  local lines=0 down=0 ticks=0 now=0 size=""
+  local cache="${HOME}/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF"
   while true; do
-    if lsof -nP -iTCP:"${LLAMA_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+    if llama_models_ready; then
       return 0
     fi
     if [[ -f "$log" ]]; then
-      local now
       now="$(wc -l < "$log" | tr -d ' ')"
       if [[ "$now" -gt "$lines" ]]; then
         sed -n "$((lines + 1)),${now}p" "$log"
@@ -867,9 +894,18 @@ EOF
       down=$((down + 1))
     fi
     if [[ "$down" -ge 6 ]]; then
-      echo "llama-server stopped before it opened port ${LLAMA_PORT}." >&2
+      echo "llama-server stopped before ${LLAMA_ALIAS} was ready." >&2
       echo "See ${log}" >&2
       exit 1
+    fi
+    ticks=$((ticks + 1))
+    if [[ "$ticks" -ge 12 ]]; then
+      ticks=0
+      size="missing"
+      if [[ -d "$cache" ]]; then
+        size="$(du -sh "$cache" 2>/dev/null | awk '{ print $1 }')"
+      fi
+      echo "Still loading ${LLAMA_ALIAS}. Hugging Face cache: ${size}."
     fi
     sleep 5
   done
@@ -1046,6 +1082,10 @@ print_host_summary() {
     base="http://127.0.0.1:${LLAMA_PORT}/v1"
     echo "Runtime: llama.cpp"
     echo "OpenCode model: ${LLAMA_MODEL_ID}"
+    if ! llama_models_ready; then
+      echo "llama.cpp is not serving ${LLAMA_ALIAS} yet." >&2
+      exit 1
+    fi
   fi
   echo "This computer: ${base}"
   if listening_on "$port"; then

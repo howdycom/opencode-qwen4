@@ -30,6 +30,8 @@ The script repeats the check. It installs only when the verdict is CAN RUN, and 
 
 The host install installs the runtime, downloads the quant (about 36 GiB), installs OpenCode, and writes `~/.config/opencode/opencode.json`. It also binds the runtime on the local network. Context is set on this model only. The installer does not change `OLLAMA_CONTEXT_LENGTH`, so other Ollama models keep their own context.
 
+On the llama.cpp path the install waits until `http://127.0.0.1:8094/v1/models` lists the model. llama-server opens port 8094 while the quant is still downloading and answers "Loading model" until then. Other computers cannot use the model during that wait.
+
 OpenCode on an Ollama host uses `http://127.0.0.1:11434/v1` and `ollama/qwen4-35b:ud-q4_k_xl`. OpenCode on a llama.cpp host uses `http://127.0.0.1:8094/v1` and `llamacpp/qwen4-35b-ud-q4_k_xl`.
 
 ## Client
