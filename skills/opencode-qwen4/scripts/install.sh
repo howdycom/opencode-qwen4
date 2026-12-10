@@ -277,20 +277,20 @@ ollama_ok() {
 }
 
 model_present() {
-  local name=""
+  local name="" listed="" found=""
   HW_MODEL_PRESENT=0
   if command -v ollama >/dev/null 2>&1; then
-    if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qx "$OLLAMA_TAG"; then
-      HW_MODEL_PRESENT=1
-      return
-    fi
-    if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qx "$OLLAMA_FROM"; then
-      HW_MODEL_PRESENT=1
-      return
-    fi
+    listed="$(ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' || true)"
+    while IFS= read -r name; do
+      if [[ "$name" == "$OLLAMA_TAG" || "$name" == "$OLLAMA_FROM" ]]; then
+        HW_MODEL_PRESENT=1
+        return
+      fi
+    done <<<"$listed"
   fi
   if [[ -d "${HOME}/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF" ]]; then
-    if find "${HOME}/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF" -name '*UD-Q4_K_XL*.gguf' -print -quit 2>/dev/null | grep -q .; then
+    found="$(find "${HOME}/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF" -name '*UD-Q4_K_XL*.gguf' -print -quit 2>/dev/null || true)"
+    if [[ -n "$found" ]]; then
       HW_MODEL_PRESENT=1
     fi
   fi
@@ -687,8 +687,9 @@ llama_supports_qwen4() {
   grep -q -- '--override-tensor' <<<"$help" || return 1
   grep -q -- '--spec-type' <<<"$help" || return 1
   grep -q 'draft-mtp' <<<"$help" || return 1
-  command -v strings >/dev/null 2>&1 || return 1
-  strings "$bin" 2>/dev/null | grep -q 'qwen4' || return 1
+  # grep -q on a pipe fails under pipefail: strings dies with SIGPIPE (141)
+  # after the first match, so a build that contains qwen4 is reported as too old.
+  grep -a -q 'qwen4' "$bin" || return 1
 }
 
 build_llama() {
@@ -876,10 +877,10 @@ EOF
 
 llama_service_running() {
   if [[ "$HW_OS" == "Darwin" ]]; then
-    if launchctl print "gui/$(id -u)/com.opencode-qwen4.llama" 2>/dev/null | grep -q 'state = running'; then
-      return 0
-    fi
-    return 1
+    local state=""
+    state="$(launchctl print "gui/$(id -u)/com.opencode-qwen4.llama" 2>/dev/null || true)"
+    [[ "$state" == *"state = running"* ]]
+    return
   fi
   if command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet opencode-qwen4-llama.service; then
